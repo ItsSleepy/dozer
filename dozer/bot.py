@@ -11,12 +11,13 @@ import psutil
 from aiohttp import ClientSession, ClientTimeout, web
 
 from . import config as C
-from . import biz, llm, reminders, scheduler, tools
+from . import biz, llm, reminders, rolepicker, scheduler, tools
 from .audit import audit, log
 from .commands import HELP, route
 
 TZ = ZoneInfo(C.TZ_NAME)
 intents = discord.Intents.default()
+intents.members = True                  # role picker: give new members their join roles
 client = discord.Client(intents=intents)
 history: deque = deque(maxlen=12)       # short-term chat context for the LLM
 alerts_since_briefing: list[str] = []
@@ -532,6 +533,16 @@ async def on_ready():
         asyncio.create_task(biz.cs2_loop())
         await start_webhook()
         await dm("🟢 Dozer v1 is online. Type `help` for commands.")
+
+
+@client.event
+async def on_interaction(i: discord.Interaction):
+    await rolepicker.on_interaction(i)
+
+
+@client.event
+async def on_member_join(member: discord.Member):
+    await rolepicker.on_member_join(member)
 
 
 @client.event
