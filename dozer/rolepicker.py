@@ -55,9 +55,21 @@ async def on_interaction(i: discord.Interaction) -> None:
     await i.response.send_message(msg, ephemeral=True)
 
 
+PALETTE = [0xE91E63, 0x9B59B6, 0x3498DB, 0x1ABC9C, 0xE67E22, 0xF1C40F, 0xFF6F91, 0x00BCD4, 0x8E44AD, 0x2ECC71, 0xFF5722, 0x5DADE2]
+
+
 async def on_member_join(member: discord.Member) -> None:
-    ids = _conf().get(str(member.guild.id), {}).get("join", [])
+    conf = _conf().get(str(member.guild.id), {})
+    ids = conf.get("join", [])
     roles = [r for r in (member.guild.get_role(int(x)) for x in ids) if r]
+    if conf.get("personal") and not member.bot:
+        # their own role, named after them, so everyone has a name tag + colour in the member list
+        try:
+            own = await member.guild.create_role(name=member.display_name[:100], colour=discord.Colour(PALETTE[member.id % len(PALETTE)]),
+                                                 hoist=True, mentionable=True, reason="Personal role for new member")
+            roles.append(own)
+        except discord.HTTPException:
+            audit("error", where="personal_role", guild=member.guild.name)
     if roles and not member.bot:
         try:
             await member.add_roles(*roles, reason="New member")
