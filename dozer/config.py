@@ -39,6 +39,8 @@ HOOK_PORT = int(get("HOOK_PORT", "8095"))
 # Phone-app API (/api/voice, /api/text, /api/ping). Off = Discord DMs are the only interface.
 # Set MOBILE_API=1 in .env to bring it back.
 MOBILE_API = get("MOBILE_API", "0") == "1"
+# Command Center app API (/api/text, /api/ping, /api/app/*), same token. No voice.
+APP_API = get("APP_API", "0") == "1"
 # DNS-only hostnames that point straight at the home IP; watched for IP drift.
 DDNS_WATCHED_HOSTS = ["mc.isaac-dev.eu", "mcp.isaac-dev.eu", "origin.isaac-dev.eu"]
 # Websites loaded every 2 minutes. Down = no answer, timeout, HTTP 5xx/522, or a 4xx other than 401/403.

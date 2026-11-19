@@ -427,8 +427,12 @@ async def start_webhook():
     app.router.add_post("/hooks/notify", notify_hook)
     if C.MOBILE_API:
         app.router.add_post("/api/voice", api_voice)
+    if C.MOBILE_API or C.APP_API:
         app.router.add_post("/api/text", api_text)
         app.router.add_get("/api/ping", api_ping)
+    if C.APP_API:
+        from . import appapi
+        appapi.register(app, _voice_auth)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", C.HOOK_PORT).start()
