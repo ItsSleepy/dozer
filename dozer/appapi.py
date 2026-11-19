@@ -5,6 +5,7 @@ PC agent), so the app and the Discord DMs share one implementation. Enabled with
 uses the same bearer token as the phone API (VOICE_TOKEN). Chat goes through the existing /api/text.
 """
 import asyncio
+import json
 import time
 
 import psutil
@@ -14,6 +15,7 @@ from . import config as C
 from . import pcagent, tools
 from .audit import audit
 
+DEVICES_FILE = C.ROOT / "data" / "devices.json"
 MC_UNITS = {C.MC_UNIT, "eugh", "mc-party", "mc-vanilla"}   # Minecraft is controlled through mc-panel
 PC_ACTIONS = {"off", "restart", "sleep", "lock", "cancel"}
 
@@ -79,6 +81,22 @@ async def _pc() -> dict:
     }
 
 
+def _load_devices() -> dict:
+    try:
+        return json.loads(DEVICES_FILE.read_text())
+    except Exception:
+        return {"devices": [], "low": 20, "reportedAt": None}
+
+
+_devices = _load_devices()
+
+
+def _juice_auth(request: web.Request) -> bool:
+    """Juice on the gaming PC reports with its own token, which can only write battery readings."""
+    tok = C.get("DEVICES_TOKEN")
+    return bool(tok) and request.headers.get("Authorization", "") == f"Bearer {tok}"
+
+
 def register(app: web.Application, auth) -> None:
     def guarded(fn):
         async def h(request: web.Request):
@@ -128,6 +146,30 @@ def register(app: web.Application, auth) -> None:
         ok = "not reachable" not in msg.lower()
         return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 502)
 
+    async def devices_get(request):
+        return web.json_response({"ok": True, **_devices})
+
+    async def devices_post(request):
+        global _devices
+        if not _juice_auth(request):
+            return web.json_response({"ok": False, "error": "Signed out.", "code": "SIGNED_OUT"}, status=401)
+        body = await request.json()
+        rows = body.get("devices")
+        if not isinstance(rows, list) or len(rows) > 32:
+            return web.json_response({"ok": False, "error": "devices must be a list", "code": "BAD_REQUEST"}, status=400)
+        keep = ("id", "name", "kind", "percent", "connected", "charging", "asleep", "reportsBattery", "lastRead", "lastActive", "status")
+        clean = [{k: r.get(k) for k in keep} for r in rows if isinstance(r, dict)]
+        _devices = {"devices": clean, "low": int(body.get("low") or 20), "reportedAt": int(time.time() * 1000),
+                    "source": str(body.get("source") or "Juice")[:40]}
+        try:
+            DEVICES_FILE.parent.mkdir(exist_ok=True)
+            DEVICES_FILE.write_text(json.dumps(_devices))
+        except Exception as e:
+            audit("error", where="devices_save", error=repr(e))
+        return web.json_response({"ok": True})
+
+    app.router.add_get("/api/app/devices", guarded(devices_get))
+    app.router.add_post("/api/app/devices", devices_post)
     app.router.add_get("/api/app/home", guarded(home))
     app.router.add_post("/api/app/service/restart", guarded(restart))
     app.router.add_post("/api/app/pc/wake", guarded(wake))
