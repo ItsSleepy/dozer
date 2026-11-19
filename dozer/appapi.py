@@ -147,7 +147,9 @@ def register(app: web.Application, auth) -> None:
         return web.json_response({"ok": ok, "message": msg}, status=200 if ok else 502)
 
     async def devices_get(request):
-        return web.json_response({"ok": True, **_devices})
+        at = _devices.get("reportedAt")
+        age = int(time.time() - at / 1000) if at else None
+        return web.json_response({"ok": True, **_devices, "ageSec": age})
 
     async def devices_post(request):
         global _devices
