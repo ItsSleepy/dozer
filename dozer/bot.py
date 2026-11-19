@@ -418,7 +418,10 @@ async def api_text(request: web.Request):
 async def api_ping(request: web.Request):
     if not _voice_auth(request):
         return web.json_response({"ok": False}, status=401)
-    return web.json_response({"ok": True, "brain": await tools.brain_online()})
+    brain = await tools.brain_online()
+    if brain:
+        asyncio.create_task(tools.pcagent.warm_brain("app opened"))   # ready by the time a question is typed
+    return web.json_response({"ok": True, "brain": brain})
 
 
 async def start_webhook():
@@ -527,6 +530,7 @@ async def on_ready():
         from . import voice
         asyncio.create_task(voice.warm_up())
         asyncio.create_task(tools.pcagent.loop())
+        asyncio.create_task(tools.pcagent.brain_watch())
         asyncio.create_task(scheduler.loop())
         asyncio.create_task(watchdog_loop())
         asyncio.create_task(ip_watch_loop())

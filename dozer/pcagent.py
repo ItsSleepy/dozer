@@ -42,8 +42,74 @@ def mark_woken():
 
 
 def keep_alive() -> str:
-    """Ollama keep_alive: unload right after answering while a game runs, otherwise 5 min."""
-    return "0" if state["gaming"] else "5m"
+    """Ollama keep_alive: unload right after answering while a game runs. Otherwise keep the model
+    loaded for 30 min, but only while the agent is reachable: without it Dozer can't see a game
+    start, so it falls back to 5 min rather than risk holding VRAM through a game."""
+    if state["gaming"]:
+        return "0"
+    return "30m" if time.time() - state["last_ok"] < 180 else "5m"
+
+
+# ── brain warm-up: load the model before the first question, not during it ──
+
+_warming = False
+
+
+async def _ollama(method: str, path: str, body: dict | None = None, timeout: int = 5):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+        async with s.request(method, C.OLLAMA_URL + path, json=body) as r:
+            return await r.json()
+
+
+async def brain_loaded() -> bool:
+    try:
+        ps = await _ollama("GET", "/api/ps")
+        return any(m.get("name", "").split(":")[0] == C.OLLAMA_MODEL.split(":")[0] for m in ps.get("models", []))
+    except Exception:
+        return False
+
+
+async def warm_brain(reason: str = "") -> None:
+    """Load the model into VRAM (Ollama loads a model on a generate request with no prompt).
+    No-op while gaming, while already warming, or when it's already loaded."""
+    global _warming
+    if _warming or state["gaming"]:
+        return
+    _warming = True
+    try:
+        if await brain_loaded():
+            return
+        t0 = time.time()
+        await _ollama("POST", "/api/generate", {"model": C.OLLAMA_MODEL, "keep_alive": keep_alive()}, timeout=180)
+        audit("brain_warmed", reason=reason, seconds=round(time.time() - t0, 1))
+    except Exception as e:
+        audit("brain_warm_failed", reason=reason, error=repr(e))
+    finally:
+        _warming = False
+
+
+async def unload_brain(reason: str = "") -> None:
+    try:
+        if await brain_loaded():
+            await _ollama("POST", "/api/generate", {"model": C.OLLAMA_MODEL, "keep_alive": 0}, timeout=30)
+            audit("brain_unloaded", reason=reason)
+    except Exception as e:
+        audit("brain_unload_failed", reason=reason, error=repr(e))
+
+
+async def brain_watch() -> None:
+    """Warm the model as soon as the gaming PC's Ollama comes online (after a wake or a boot)."""
+    was_online = False
+    while True:
+        try:
+            await _ollama("GET", "/api/tags", timeout=3)
+            online = True
+        except Exception:
+            online = False
+        if online and not was_online:
+            asyncio.create_task(warm_brain("brain came online"))
+        was_online = online
+        await asyncio.sleep(15)
 
 
 def _fmt_dur(s: int) -> str:
@@ -122,6 +188,8 @@ async def loop():
             games = d.get("games", [])
             if games != prev_games:
                 audit("gaming_change", games=games)
+                if games and not prev_games:
+                    await unload_brain("game started")      # free the VRAM now, not on the next question
                 prev_games = games
             woke = state["woke_at"]
             if not woke:
