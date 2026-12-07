@@ -38,6 +38,12 @@ async def on_interaction(i: discord.Interaction) -> None:
     except ValueError:
         return
     role = i.guild.get_role(role_id)
+    if role is None and _allowed(i.guild.id, role_id):
+        # a role made while the gateway was reconnecting isn't in the cache yet: ask Discord directly
+        try:
+            role = next((r for r in await i.guild.fetch_roles() if r.id == role_id), None)
+        except discord.HTTPException:
+            role = None
     if not role or not _allowed(i.guild.id, role_id):
         await i.response.send_message("That role isn't available any more.", ephemeral=True)
         return
