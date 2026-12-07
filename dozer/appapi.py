@@ -100,9 +100,34 @@ def _juice_auth(request: web.Request) -> bool:
 
 # ── chat from the app ───────────────────────────────────────────────────────
 
-PHONE_RULES = """You are running on Isaac's phone right now (a small model), not on the gaming PC.
-Keep answers short. Use tools for anything about real state. For long writing or deep reasoning,
-say it's a job for the PC brain (he can switch to it in the app)."""
+# The phone's model is small and slow at reading long prompts, so it gets a short prompt and only the
+# tools that matter on the go (~1k tokens instead of ~5k).
+PHONE_TOOLS = {"get_health", "get_services", "restart_service", "pc_status", "pc_info", "pc_power", "pc_launch",
+               "pc_media", "wake_pc", "mc_status", "mc_players", "weather", "remember", "recall", "set_reminder",
+               "list_reminders", "web_search"}
+
+
+def phone_tools() -> list:
+    out = []
+    for t in llm.TOOL_SCHEMAS:
+        f = t["function"]
+        if f["name"] in PHONE_TOOLS:
+            out.append({"type": "function", "function": {**f, "description": f["description"].split(". ")[0][:120]}})
+    return out
+
+
+def phone_system(text: str) -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from . import memory
+    now = datetime.now(ZoneInfo(C.TZ_NAME)).strftime("%A %d %B %Y, %H:%M")
+    mem = memory.context_for(text)
+    return ("You are Dozer, Isaac's personal assistant. You're running on his phone (a small model). "
+            "Talk to him directly as \"you\". Be short and plain. Use a tool for anything about the real state of "
+            "his server, PC, Minecraft, weather or reminders; never guess it. If a tool fails, say so. "
+            "For long writing or deep reasoning, say it's a job for the PC brain.\n"
+            f"Now (Malta): {now}" + (f"\n{mem}" if mem else ""))
+
 
 _busy = {"n": 0}
 
@@ -135,8 +160,8 @@ class AppIO:
     async def phone_turn(self, history: list, text: str):
         """The phone's own model answers: it gets the same prompt, notes and tools as the PC brain,
         calls tools through POST /api/app/tool and posts the answer to /api/app/turn."""
-        convo.publish("phone_turn", {"text": text, "history": history,
-                                     "system": llm.system_prompt(text, PHONE_RULES), "tools": llm.TOOL_SCHEMAS})
+        convo.publish("phone_turn", {"text": text, "history": history[-6:],
+                                     "system": phone_system(text), "tools": phone_tools()})
 
 
 async def _run_turn(text: str, io: AppIO):
@@ -270,7 +295,7 @@ def register(app: web.Application, auth) -> None:
         body = await request.json()
         name = str(body.get("name", ""))
         args = body.get("args") if isinstance(body.get("args"), dict) else {}
-        if name not in tools.REGISTRY:
+        if name not in tools.REGISTRY or name not in PHONE_TOOLS:
             return web.json_response({"ok": True, "result": f"Unknown tool {name}."})
         if name in tools.CONFIRM_TOOLS and not body.get("confirmed"):
             desc = ", ".join(f"{k}={v}" for k, v in args.items())
