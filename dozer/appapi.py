@@ -5,6 +5,7 @@ PC agent), so the app and the Discord DMs share one implementation. Enabled with
 uses the same bearer token as the phone API (VOICE_TOKEN). Chat goes through the existing /api/text.
 """
 import asyncio
+import re
 import json
 import time
 
@@ -308,7 +309,7 @@ def register(app: web.Application, auth) -> None:
     async def turn(request):
         """The phone's model finished: save its answer into the shared conversation."""
         body = await request.json()
-        reply = str(body.get("reply", "")).strip()[:8000]
+        reply = re.sub(r"<think>[\s\S]*?</think>\s*", "", str(body.get("reply", ""))).strip()[:8000]
         if not reply:
             return web.json_response({"ok": False, "error": "Empty reply.", "code": "EMPTY"}, status=400)
         convo.add("assistant", reply, "app", "phone")
