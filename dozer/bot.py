@@ -2,7 +2,6 @@
 import asyncio
 import socket
 import time
-from collections import deque
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -11,15 +10,14 @@ import psutil
 from aiohttp import ClientSession, ClientTimeout, web
 
 from . import config as C
-from . import biz, llm, reminders, rolepicker, scheduler, tools
+from . import biz, chat, convo, llm, reminders, rolepicker, scheduler, tools
 from .audit import audit, log
-from .commands import HELP, route
+from .commands import route
 
 TZ = ZoneInfo(C.TZ_NAME)
 intents = discord.Intents.default()
 intents.members = True                  # role picker: give new members their join roles
 client = discord.Client(intents=intents)
-history: deque = deque(maxlen=12)       # short-term chat context for the LLM
 alerts_since_briefing: list[str] = []
 
 
@@ -75,14 +73,6 @@ async def confirm(dest, question: str) -> bool:
     return bool(view.value)
 
 
-async def execute_tool(dest, name: str, args: dict) -> str:
-    if name in tools.CONFIRM_TOOLS:
-        desc = ", ".join(f"{k}={v}" for k, v in args.items())
-        if not await confirm(dest, f"Dozer wants to run **{name}** ({desc}). OK?"):
-            return "Isaac declined."
-    return await tools.call(name, **args)
-
-
 # ── reminders ───────────────────────────────────────────────────────────────
 
 class ReminderView(discord.ui.View):
@@ -132,7 +122,7 @@ async def run_job(job: dict):
                 if name in tools.CONFIRM_TOOLS:
                     return "Not allowed in a scheduled task (needs confirmation)."
                 return await tools.call(name, **args)
-            text = await llm.run([], cmd, read_only) if await tools.brain_online() else "Brain offline — skipped."
+            text = (await llm.run([], cmd, read_only, keep_alive="30s")) if await tools.brain_online() else "Brain offline — skipped."
     except Exception as e:
         text = f"Failed: {e.__class__.__name__}: {e}"
         audit("error", where="run_job", id=job["id"], error=repr(e))
@@ -419,7 +409,7 @@ async def api_ping(request: web.Request):
     if not _voice_auth(request):
         return web.json_response({"ok": False}, status=401)
     brain = await tools.brain_online()
-    if brain:
+    if brain and request.query.get("warm", "1") == "1":
         asyncio.create_task(tools.pcagent.warm_brain("app opened"))   # ready by the time a question is typed
     return web.json_response({"ok": True, "brain": brain})
 
@@ -444,77 +434,33 @@ async def start_webhook():
 
 # ── message handling ────────────────────────────────────────────────────────
 
+class DiscordIO:
+    """A DM conversation, for chat.handle. The app sees these turns live too (shared conversation)."""
+    source = "discord"
+    token = None                       # Discord gets the finished reply, not a stream
+
+    def __init__(self, dest):
+        self.dest = dest
+
+    async def say(self, text: str, brain: str = "cmd"):
+        await send(self.dest, text)
+        convo.add("assistant", text, "discord", brain)
+
+    async def ask(self, question: str) -> bool:
+        return await confirm(self.dest, question)
+
+    async def status(self, text: str):
+        convo.publish("status", {"text": text, "source": "discord"})
+
+    def typing(self):
+        return self.dest.typing()
+
+
 async def handle(message: discord.Message):
-    text = message.content.strip()
-    dest = message.channel
-    r = route(text)
-    audit("route", text=text, route=r.tool if r else "llm")
-
-    if r and r.tool == "help":
-        return await send(dest, HELP)
-    if r and r.tool == "briefing":
-        return await send(dest, await briefing_text())
-    if r and r.tool == "remind":
-        parts = reminders.split_request(r.args["text"])
-        if parts and reminders.parse_when(parts[0]):
-            return await send(dest, await tools.call("set_reminder", when=parts[0], text=parts[1]))
-        r = None                     # vague time ("after dinner") -> let the brain interpret it
-    if r and r.label == "memory":
-        r.label = f"Forget memory #{r.args['rid']}?"
-    if r and r.label == "discord":
-        r.label = await tools.discordmsg.describe(r.args["server"], r.args["channel"], r.args["text"])
-    if r and r.tool == "forget_search":
-        hits = tools.memory.matches_for_forget(r.args["text"])
-        if not hits:
-            return await send(dest, f"Nothing in memory matches '{r.args['text']}'.")
-        if len(hits) > 1:
-            return await send(dest, "Which one? Reply `forget <id>`:\n" + "\n".join(f"`#{h[0]}` {h[1]}" for h in hits))
-        if not await confirm(dest, f"Forget `#{hits[0][0]}`: {hits[0][1]}?"):
-            return await send(dest, "Kept it.")
-        return await send(dest, await tools.call("forget_memory", rid=hits[0][0]))
-    if r and r.tool == "schedules":
-        return await send(dest, scheduler.describe())
-    if r and r.tool == "schedule_add":
-        spec, cmd = r.args["spec"], r.args["command"]
-        if not scheduler.valid_spec(spec):
-            return await send(dest, "Invalid schedule. Use `daily HH:MM`, `weekly sun HH:MM` or `every 6h` / `every 30m` (min 15m).")
-        if not await confirm(dest, f"Schedule **{spec}** → `{cmd}`?\nIt will run on its own without asking each time."):
-            return await send(dest, "Cancelled.")
-        job = scheduler.add(spec, cmd)
-        nxt = datetime.fromisoformat(job["next"]).strftime("%a %d %b %H:%M")
-        return await send(dest, f"Scheduled `#{job['id']}` — first run {nxt}.")
-    if r and r.tool == "schedule_remove":
-        return await send(dest, "Removed." if scheduler.remove(r.args["jid"]) else "No such task.")
-    if r and r.tool == "schedule_toggle":
-        ok = scheduler.set_enabled(r.args["jid"], r.args["on"])
-        return await send(dest, ("Resumed." if r.args["on"] else "Paused.") if ok else "No such task.")
-    if r:
-        if r.tool in tools.CONFIRM_TOOLS and not await confirm(dest, r.label or f"Run {r.tool}?"):
-            return await send(dest, "Cancelled.")
-        return await send(dest, await tools.call(r.tool, **r.args))
-
-    # Anything else -> the brain on the gaming PC
-    if not await tools.brain_online():
-        if not await confirm(dest, "🧠 The brain (gaming PC) is offline. Wake it and ask? (~30–60 s)"):
-            return await send(dest, "OK — fixed commands still work. Type `help`.")
-        await send(dest, await tools.call("wake_pc"))
-        async with dest.typing():
-            for _ in range(36):                      # up to ~3 min
-                await asyncio.sleep(5)
-                if await tools.brain_online():
-                    break
-            else:
-                audit("error", where="wake_wait", error="brain did not come online")
-                return await send(dest, "PC didn't come online in 3 minutes. Is Ollama installed and set to start with Windows?")
-    async with dest.typing():
-        try:
-            answer = await llm.run(list(history), text, lambda n, a: execute_tool(dest, n, a))
-        except Exception as e:
-            audit("error", where="llm", error=repr(e))
-            return await send(dest, f"Brain error: {e.__class__.__name__}. Check `pc`.")
-    history.append({"role": "user", "content": text})
-    history.append({"role": "assistant", "content": answer})
-    await send(dest, answer)
+    try:
+        await chat.handle(message.content, DiscordIO(message.channel))
+    finally:
+        convo.publish("status", {"text": "", "source": "discord"})
 
 
 @client.event

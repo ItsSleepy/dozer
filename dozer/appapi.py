@@ -11,6 +11,7 @@ import time
 import psutil
 from aiohttp import web
 
+from . import chat, convo, llm, settings
 from . import config as C
 from . import pcagent, tools
 from .audit import audit
@@ -97,6 +98,59 @@ def _juice_auth(request: web.Request) -> bool:
     return bool(tok) and request.headers.get("Authorization", "") == f"Bearer {tok}"
 
 
+# ── chat from the app ───────────────────────────────────────────────────────
+
+PHONE_RULES = """You are running on Isaac's phone right now (a small model), not on the gaming PC.
+Keep answers short. Use tools for anything about real state. For long writing or deep reasoning,
+say it's a job for the PC brain (he can switch to it in the app)."""
+
+_busy = {"n": 0}
+
+
+class AppIO:
+    """A message sent from the app. Replies, live tokens, status and Yes/No questions go out on the
+    event stream (GET /api/app/events); the request that sent the message returns straight away."""
+    source = "app"
+
+    def __init__(self, brain: str, phone_ready: bool):
+        self.brain = brain if brain in ("auto", "pc", "phone") else "auto"
+        self.phone_ready = phone_ready
+
+    async def say(self, text: str, brain: str = "cmd"):
+        convo.add("assistant", text, "app", brain)
+
+    async def ask(self, question: str) -> bool:
+        return await convo.ask(question)
+
+    async def status(self, text: str):
+        convo.publish("status", {"text": text, "source": "app"})
+
+    async def token(self, text: str):
+        convo.publish("token", {"text": text})
+
+    def typing(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+    async def phone_turn(self, history: list, text: str):
+        """The phone's own model answers: it gets the same prompt, notes and tools as the PC brain,
+        calls tools through POST /api/app/tool and posts the answer to /api/app/turn."""
+        convo.publish("phone_turn", {"text": text, "history": history,
+                                     "system": llm.system_prompt(text, PHONE_RULES), "tools": llm.TOOL_SCHEMAS})
+
+
+async def _run_turn(text: str, io: AppIO):
+    _busy["n"] += 1
+    try:
+        await chat.handle(text, io)
+    except Exception as e:
+        audit("error", where="app_chat", error=repr(e))
+        convo.add("assistant", f"Something broke: {e.__class__.__name__}. It's logged.", "app", "cmd")
+    finally:
+        _busy["n"] -= 1
+        convo.publish("status", {"text": "", "source": "app"})
+
+
 def register(app: web.Application, auth) -> None:
     def guarded(fn):
         async def h(request: web.Request):
@@ -170,6 +224,86 @@ def register(app: web.Application, auth) -> None:
             audit("error", where="devices_save", error=repr(e))
         return web.json_response({"ok": True})
 
+    async def chat_send(request):
+        body = await request.json()
+        text = str(body.get("text", "")).strip()[:4000]
+        if not text:
+            return web.json_response({"ok": False, "error": "Empty message.", "code": "EMPTY"}, status=400)
+        audit("app_in", text=text, brain=body.get("brain"))
+        asyncio.create_task(_run_turn(text, AppIO(str(body.get("brain") or "auto"), bool(body.get("phoneReady")))))
+        return web.json_response({"ok": True})
+
+    async def chat_history(request):
+        n = max(1, min(200, int(request.query.get("limit", "60"))))
+        return web.json_response({"ok": True, "messages": convo.recent(n), "confirms": convo.open_confirms(),
+                                  "busy": _busy["n"] > 0})
+
+    async def chat_confirm(request):
+        body = await request.json()
+        ok = convo.answer(str(body.get("id", "")), bool(body.get("yes")))
+        return web.json_response({"ok": ok, **({} if ok else {"error": "That question already closed.", "code": "GONE"})},
+                                 status=200 if ok else 410)
+
+    async def events(request):
+        """Server-sent events: message, token, status, confirm, confirm_done, phone_turn."""
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
+                                           "X-Accel-Buffering": "no"})
+        await resp.prepare(request)
+        q = convo.subscribe()
+        try:
+            await resp.write(b": hi\n\n")
+            while True:
+                try:
+                    payload = await asyncio.wait_for(q.get(), 15)
+                    await resp.write(f"data: {payload}\n\n".encode())
+                except asyncio.TimeoutError:
+                    await resp.write(b": ping\n\n")
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            convo.unsubscribe(q)
+        return resp
+
+    async def tool(request):
+        """The phone's model calling one of Dozer's tools. Actions that need a Yes come back with
+        needsConfirm; the app asks Isaac and calls again with confirmed: true."""
+        body = await request.json()
+        name = str(body.get("name", ""))
+        args = body.get("args") if isinstance(body.get("args"), dict) else {}
+        if name not in tools.REGISTRY:
+            return web.json_response({"ok": True, "result": f"Unknown tool {name}."})
+        if name in tools.CONFIRM_TOOLS and not body.get("confirmed"):
+            desc = ", ".join(f"{k}={v}" for k, v in args.items())
+            return web.json_response({"ok": True, "needsConfirm": True, "question": f"Dozer wants to run **{name}** ({desc}). OK?"})
+        convo.publish("status", {"text": f"Running {name}…", "source": "app"})
+        result = await tools.call(name, **args)
+        audit("phone_tool", tool=name, confirmed=bool(body.get("confirmed")))
+        return web.json_response({"ok": True, "result": result})
+
+    async def turn(request):
+        """The phone's model finished: save its answer into the shared conversation."""
+        body = await request.json()
+        reply = str(body.get("reply", "")).strip()[:8000]
+        if not reply:
+            return web.json_response({"ok": False, "error": "Empty reply.", "code": "EMPTY"}, status=400)
+        convo.add("assistant", reply, "app", "phone")
+        convo.publish("status", {"text": "", "source": "app"})
+        return web.json_response({"ok": True})
+
+    async def settings_get(request):
+        return web.json_response({"ok": True, **settings.all()})
+
+    async def settings_post(request):
+        return web.json_response({"ok": True, **settings.update(await request.json())})
+
+    app.router.add_post("/api/app/chat", guarded(chat_send))
+    app.router.add_get("/api/app/chat", guarded(chat_history))
+    app.router.add_post("/api/app/confirm", guarded(chat_confirm))
+    app.router.add_get("/api/app/events", guarded(events))
+    app.router.add_post("/api/app/tool", guarded(tool))
+    app.router.add_post("/api/app/turn", guarded(turn))
+    app.router.add_get("/api/app/settings", guarded(settings_get))
+    app.router.add_post("/api/app/settings", guarded(settings_post))
     app.router.add_get("/api/app/devices", guarded(devices_get))
     app.router.add_post("/api/app/devices", devices_post)
     app.router.add_get("/api/app/home", guarded(home))

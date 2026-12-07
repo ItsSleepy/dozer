@@ -42,12 +42,13 @@ def mark_woken():
 
 
 def keep_alive() -> str:
-    """Ollama keep_alive: unload right after answering while a game runs. Otherwise keep the model
-    loaded for 30 min, but only while the agent is reachable: without it Dozer can't see a game
-    start, so it falls back to 5 min rather than risk holding VRAM through a game."""
+    """Ollama keep_alive: the model only stays loaded while Isaac is talking to Dozer.
+    Unloaded straight after answering while a game runs; otherwise after the idle time set in the
+    app (default 5 min, data/settings.json), so the GPU is free the rest of the time."""
+    from . import settings
     if state["gaming"]:
         return "0"
-    return "30m" if time.time() - state["last_ok"] < 180 else "5m"
+    return f"{settings.get('brainIdleMin')}m"
 
 
 # ── brain warm-up: load the model before the first question, not during it ──
@@ -98,7 +99,8 @@ async def unload_brain(reason: str = "") -> None:
 
 
 async def brain_watch() -> None:
-    """Warm the model as soon as the gaming PC's Ollama comes online (after a wake or a boot)."""
+    """Notes when the gaming PC's Ollama comes online or goes away. The model is NOT loaded here:
+    it loads when a message comes in (or the app's Dozer tab opens) and unloads after the idle time."""
     was_online = False
     while True:
         try:
@@ -106,8 +108,8 @@ async def brain_watch() -> None:
             online = True
         except Exception:
             online = False
-        if online and not was_online:
-            asyncio.create_task(warm_brain("brain came online"))
+        if online != was_online:
+            audit("brain_online" if online else "brain_offline")
         was_online = online
         await asyncio.sleep(15)
 

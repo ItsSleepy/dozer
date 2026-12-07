@@ -8,7 +8,8 @@ from . import config as C
 from .audit import audit
 
 SYSTEM_PROMPT = """You are Dozer, Isaac's self-hosted personal assistant.
-You run on his home server (theminipc) and talk to him over Discord DMs.
+You run on his home server (theminipc) and talk to him over Discord DMs and his Command Center phone app
+(one shared conversation).
 You are talking directly to Isaac: address him as "you", never "Isaac".
 Be concise and direct. Use tools to check real state instead of guessing.
 Temperatures in Celsius. If a tool needs confirmation, the system will ask Isaac;
@@ -119,23 +120,52 @@ TOOL_SCHEMAS = [
 ]
 
 
-async def chat(messages: list, tools: bool = True, num_ctx: int | None = None) -> dict:
+async def chat(messages: list, tools: bool = True, num_ctx: int | None = None,
+               on_token=None, keep_alive: str | None = None) -> dict:
+    """One model call. With on_token, the reply streams and each text piece is passed to it as it arrives."""
     from . import pcagent
-    payload = {"model": C.OLLAMA_MODEL, "messages": messages, "stream": False,
+    payload = {"model": C.OLLAMA_MODEL, "messages": messages, "stream": bool(on_token),
                "options": {"temperature": 0.3, **({"num_ctx": num_ctx} if num_ctx else {})},
-               "keep_alive": pcagent.keep_alive()}
+               "keep_alive": keep_alive if keep_alive is not None else pcagent.keep_alive()}
     if tools:
         payload["tools"] = TOOL_SCHEMAS
     audit("llm_request", model=C.OLLAMA_MODEL, last=messages[-1].get("content", "")[:500])
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180)) as s:
         async with s.post(f"{C.OLLAMA_URL}/api/chat", json=payload) as r:
             r.raise_for_status()
-            data = await r.json()
+            if not on_token:
+                data = await r.json()
+            else:
+                parts, calls, data = [], [], {}
+                async for line in r.content:
+                    if not line.strip():
+                        continue
+                    chunk = json.loads(line)
+                    m = chunk.get("message") or {}
+                    if m.get("content"):
+                        parts.append(m["content"])
+                        await on_token(m["content"])
+                    calls.extend(m.get("tool_calls") or [])
+                    if chunk.get("done"):
+                        data = chunk
+                data["message"] = {"role": "assistant", "content": "".join(parts), **({"tool_calls": calls} if calls else {})}
     msg = data.get("message", {})
     audit("llm_response", content=msg.get("content", "")[:1000],
           tool_calls=[tc.get("function", {}).get("name") for tc in msg.get("tool_calls", []) or []],
           eval_count=data.get("eval_count"), total_ms=int(data.get("total_duration", 0) / 1e6))
     return msg
+
+
+def system_prompt(user_text: str, extra_system: str = "") -> str:
+    """The system prompt with the time and the remembered notes that fit this question
+    (also handed to the phone's own model, so both brains know the same things)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from . import memory
+    now = datetime.now(ZoneInfo(C.TZ_NAME)).strftime("%A %d %B %Y, %H:%M")
+    mem = memory.context_for(user_text)
+    return SYSTEM_PROMPT + f"\n\nCurrent date/time (Malta): {now}" + (f"\n\n{mem}" if mem else "") \
+        + (f"\n\n{extra_system}" if extra_system else "")
 
 
 _TEXT_CALL = re.compile(r'\{\s*"name"\s*:\s*"([a-z_]+)"\s*,\s*"arguments"\s*:\s*(\{[^{}]*\})\s*\}')
@@ -163,21 +193,16 @@ def _looks_garbled(text: str) -> bool:
     return bool(text) and bool(_GARBLED.search(text))
 
 
-async def run(history: list, user_text: str, execute_tool, extra_system: str = "") -> str:
+async def run(history: list, user_text: str, execute_tool, extra_system: str = "",
+              on_token=None, on_status=None, keep_alive: str | None = None) -> str:
     """Agent loop: model -> tools -> model, max 5 rounds.
-    execute_tool(name, args) handles confirmation and returns a result string."""
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    now = datetime.now(ZoneInfo(C.TZ_NAME)).strftime("%A %d %B %Y, %H:%M")
-    from . import memory
-    mem = memory.context_for(user_text)
-    system = SYSTEM_PROMPT + f"\n\nCurrent date/time (Malta): {now}" + (f"\n\n{mem}" if mem else "") \
-        + (f"\n\n{extra_system}" if extra_system else "")
-    messages = [{"role": "system", "content": system}, *history,
+    execute_tool(name, args) handles confirmation and returns a result string.
+    on_token streams the reply text; on_status(text) reports what Dozer is doing (e.g. a tool running)."""
+    messages = [{"role": "system", "content": system_prompt(user_text, extra_system)}, *history,
                 {"role": "user", "content": user_text}]
     retried = False
     for _ in range(5):
-        msg = await chat(messages)
+        msg = await chat(messages, on_token=on_token, keep_alive=keep_alive)
         calls = msg.get("tool_calls") or _text_tool_calls(msg.get("content", ""))
         if calls and not msg.get("tool_calls"):
             msg = {"role": "assistant", "content": "", "tool_calls": calls}
@@ -187,6 +212,8 @@ async def run(history: list, user_text: str, execute_tool, extra_system: str = "
                 audit("llm_garbled", content=content[:300], retried=retried)
                 if not retried:
                     retried = True
+                    if on_status:
+                        await on_status("Thinking again…", "")
                     messages.append({"role": "user", "content":
                         "Your last reply was malformed. Either call a tool properly or answer in plain text. "
                         "If this needs debugging, config edits or scripts, tell him to ask Claude."})
@@ -203,6 +230,8 @@ async def run(history: list, user_text: str, execute_tool, extra_system: str = "
                     args = json.loads(args)
                 except json.JSONDecodeError:
                     args = {}
+            if on_status:
+                await on_status(f"Running {fn.get('name', '')}…", fn.get("name", ""))
             result = await execute_tool(fn.get("name", ""), args)
             messages.append({"role": "tool", "content": result})
     return "I got stuck in a tool loop — try rephrasing."
