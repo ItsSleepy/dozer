@@ -45,10 +45,10 @@ async def on_interaction(i: discord.Interaction) -> None:
     try:
         if role in member.roles:
             await member.remove_roles(role, reason="Role picker")
-            msg = f"Removed **{role.name}**. You won't be pinged for it any more."
+            msg = f"Removed **{role.name}**." + (" You won't be pinged for it any more." if role.mentionable else "")
         else:
             await member.add_roles(role, reason="Role picker")
-            msg = f"Added **{role.name}**. You'll get pinged when someone calls for it."
+            msg = f"Added **{role.name}**." + (" You'll get pinged when someone calls for it." if role.mentionable else "")
         audit("role_pick", guild=i.guild.name, user=str(member), role=role.name)
     except discord.Forbidden:
         msg = "I'm not allowed to change that role. Tell Isaac."
