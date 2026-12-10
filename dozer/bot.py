@@ -109,9 +109,16 @@ async def deliver_reminder(r: dict, late: bool):
 
 # ── scheduled jobs ──────────────────────────────────────────────────────────
 
+QUIET_TOOLS = {"mc_backup_now", "prune_backups"}   # nightly upkeep: no DM unless it fails
+overnight: list[str] = []                          # their results, for the next briefing
+
+
 async def run_job(job: dict):
     cmd = job["command"]
     r = route(cmd)
+    quiet = bool(r and r.tool in QUIET_TOOLS)
+    if quiet and r.tool == "mc_backup_now":
+        tools.ops.quiet_backup = True
     try:
         if r and r.tool == "briefing":
             text = await briefing_text()
@@ -127,6 +134,11 @@ async def run_job(job: dict):
         text = f"Failed: {e.__class__.__name__}: {e}"
         audit("error", where="run_job", id=job["id"], error=repr(e))
     audit("schedule_result", id=job["id"], result=text)
+    failed = text.startswith(("Failed", "Refused", "❌", "A backup is already"))
+    if quiet and not failed:
+        if r.tool == "prune_backups":
+            overnight.append(text)
+        return
     await dm(f"⏰ `#{job['id']}` {cmd}\n{text}")
 
 
@@ -156,6 +168,9 @@ def inbox_brief() -> str:
         return ""
 
 
+site_errors: list[str] = []   # from the website, shown in the next briefing
+
+
 async def briefing_text() -> str:
     now = datetime.now(TZ)
     states = await tools.service_states()
@@ -168,7 +183,10 @@ async def briefing_text() -> str:
         f"**Box:**\n{await tools.get_health()}",
         f"**Services:** {'all up' if not down else 'down: ' + ', '.join(down)}",
         f"**Minecraft:** {await tools.mc_status()}",
-        f"**Last world backup:** {backup_age_line()}",
+        f"**Last world backup:** {backup_age_line()}"
+        + (f" · {'✅' if tools.ops.last_backup['ok'] else '❌ failed'}" if tools.ops.last_backup else "")
+        + ("".join(f"\n• {o}" for o in overnight[-3:]) if overnight else ""),
+        *([f"**Site errors since last briefing:** {len(site_errors)}" + "".join(f"\n• {e}" for e in site_errors[-5:])] if site_errors else []),
         *([f"**Today's reminders:**\n" + "\n".join(f"• {l}" for l in reminders.today_lines())] if reminders.today_lines() else []),
         *(["⚠️ **Minecraft is running an outdated Java** — `restart mc` when nobody's on."] if tools.java_stale() else []),
         f"**Gaming PC:** {(await tools.pc_status()).replace(chr(10), ' · ')}",
@@ -189,6 +207,8 @@ async def briefing_loop():
                 audit("briefing", scheduled=True)
                 await dm(await briefing_text())
                 alerts_since_briefing.clear()
+                overnight.clear()
+                site_errors.clear()
             except Exception as e:
                 audit("error", where="briefing", error=repr(e))
         await asyncio.sleep(20)
@@ -204,6 +224,7 @@ async def alert(text: str):
 
 async def watchdog_loop():
     prev = await tools.service_states()
+    reported_down: set[str] = set()   # only say "back up" for something we said went down
     disk_alerted = False
     java_alerted = False
     audit("watchdog_start", states=prev)
@@ -214,8 +235,10 @@ async def watchdog_loop():
             for u, s in cur.items():
                 p = prev.get(u)
                 if p == "active" and s != "active":
+                    reported_down.add(u)
                     await alert(f"**{u}** went {s}. Reply `logs {u}` or `restart {u}`.")
-                elif p is not None and p != "active" and s == "active":
+                elif s == "active" and u in reported_down:
+                    reported_down.discard(u)
                     await alert(f"**{u}** is back up.")
             prev = cur
             stale = tools.java_stale()
@@ -356,7 +379,11 @@ async def notify_hook(request: web.Request):
     text = str(data.get("text", "")).strip()[:1800]
     if not text:
         return web.json_response({"ok": False}, status=400)
-    audit("webhook_notify", text=text)
+    audit("webhook_notify", text=text, quiet=bool(data.get("quiet")))
+    if data.get("quiet"):
+        site_errors.append(f"{datetime.now(TZ):%d %b %H:%M} {text[:200]}")
+        del site_errors[:-20]
+        return web.json_response({"ok": True, "queued": True})
     await dm(text)
     return web.json_response({"ok": True})
 
@@ -486,7 +513,7 @@ async def on_ready():
         asyncio.create_task(biz.lead_watch_loop())
         asyncio.create_task(biz.cs2_loop())
         await start_webhook()
-        await dm("🟢 Dozer v1 is online. Type `help` for commands.")
+        audit("online")   # no DM: restarts are routine; the watchdog speaks up if something's wrong
 
 
 @client.event

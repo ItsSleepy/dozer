@@ -42,6 +42,12 @@ async def _mc(cmd: str):
 
 # ── Minecraft ───────────────────────────────────────────────────────────────
 
+# Last backup outcome, shown in the morning briefing. Scheduled (nightly) backups set quiet_backup so
+# a successful one doesn't DM; failures always do.
+last_backup: dict = {}
+quiet_backup = False
+
+
 async def mc_backup_now() -> str:
     global _backup_running
     if _backup_running:
@@ -80,7 +86,10 @@ async def _do_backup():
     else:
         text = f"❌ Backup failed after {mins:.1f} min. Saving is back on. Details: {msg or 'unknown'}"
     audit("backup_done", ok=ok, file=name, minutes=round(mins, 1), detail=msg)
-    if _notify:
+    global quiet_backup
+    last_backup.update(ok=ok and target.exists(), text=text, at=time.time())
+    quiet, quiet_backup = quiet_backup, False
+    if _notify and (not quiet or not last_backup["ok"]):
         await _notify(text)
 
 
