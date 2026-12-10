@@ -48,7 +48,6 @@ WATCHED_SITES = {
     "IV Studio": "https://iv-studio.net/",
     "Rickman Vault": "https://rickmanvault.com/",
     "Portfolio (isaac-dev.eu)": "https://isaac-dev.eu/",
-    "Dub": "https://dub.isaac-dev.eu/",
 }
 HOOK_SECRET = get("HOOK_SECRET")
 TZ_NAME = get("TZ_NAME", "Europe/Malta")
