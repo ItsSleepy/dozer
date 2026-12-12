@@ -199,23 +199,44 @@ async def brain_online() -> bool:
         return False
 
 
-async def weather() -> str:
+async def _open_meteo(s: aiohttp.ClientSession) -> str:
     url = ("https://api.open-meteo.com/v1/forecast"
            f"?latitude={C.WEATHER_LAT}&longitude={C.WEATHER_LON}"
            "&current=temperature_2m,weather_code,wind_speed_10m"
            "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
            f"&timezone={C.TZ_NAME}&forecast_days=1")
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
-            async with s.get(url) as r:
-                d = await r.json()
-        cur, day = d["current"], d["daily"]
-        return (f"{cur['temperature_2m']:.0f}°C now, {day['temperature_2m_min'][0]:.0f}–"
-                f"{day['temperature_2m_max'][0]:.0f}°C today, "
-                f"{day['precipitation_probability_max'][0]}% chance of rain, "
-                f"wind {cur['wind_speed_10m']:.0f} km/h")
-    except Exception as e:
-        return f"weather unavailable ({e.__class__.__name__})"
+    async with s.get(url) as r:
+        d = await r.json(content_type=None)
+    if "current" not in d or "daily" not in d:     # Open-Meteo answers errors as {"error": true, "reason": ...}
+        raise RuntimeError(str(d.get("reason") or f"HTTP {r.status}")[:80])
+    cur, day = d["current"], d["daily"]
+    return (f"{cur['temperature_2m']:.0f}°C now, {day['temperature_2m_min'][0]:.0f}–"
+            f"{day['temperature_2m_max'][0]:.0f}°C today, "
+            f"{day['precipitation_probability_max'][0]}% chance of rain, "
+            f"wind {cur['wind_speed_10m']:.0f} km/h")
+
+
+async def _wttr(s: aiohttp.ClientSession) -> str:
+    async with s.get(f"https://wttr.in/{C.WEATHER_LAT},{C.WEATHER_LON}?format=j1") as r:
+        d = await r.json(content_type=None)
+    c, w = d["current_condition"][0], d["weather"][0]
+    rain = max(int(h.get("chanceofrain", 0)) for h in w["hourly"])
+    return f"{c['temp_C']}°C now, {w['mintempC']}–{w['maxtempC']}°C today, {rain}% chance of rain, wind {c['windspeedKmph']} km/h"
+
+
+async def weather() -> str:
+    """Open-Meteo, retried; wttr.in if it's still down. Says why when both fail."""
+    why = ""
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+        for attempt, fetch in enumerate([_open_meteo, _open_meteo, _wttr]):
+            try:
+                return await fetch(s)
+            except Exception as e:
+                why = str(e)[:80] or e.__class__.__name__
+                audit("error", where="weather", attempt=attempt, error=repr(e)[:200])
+                if attempt < 2:
+                    await asyncio.sleep(3)
+    return f"weather unavailable ({why})"
 
 
 # ── ACT (confirmation required) ─────────────────────────────────────────────

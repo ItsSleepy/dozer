@@ -45,7 +45,6 @@ APP_API = get("APP_API", "0") == "1"
 DDNS_WATCHED_HOSTS = ["mc.isaac-dev.eu", "mcp.isaac-dev.eu", "origin.isaac-dev.eu"]
 # Websites loaded every 2 minutes. Down = no answer, timeout, HTTP 5xx/522, or a 4xx other than 401/403.
 WATCHED_SITES = {
-    "IV Studio": "https://iv-studio.net/",
     "Rickman Vault": "https://rickmanvault.com/",
     "Portfolio (isaac-dev.eu)": "https://isaac-dev.eu/",
 }

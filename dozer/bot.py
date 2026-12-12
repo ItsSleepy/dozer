@@ -179,7 +179,6 @@ async def briefing_text() -> str:
         f"☀️ **Morning briefing — {now:%A %d %B}**",
         f"**Weather:** {await tools.weather()}",
         *([f"**Calendar & inbox:**\n{inbox_brief()}"] if inbox_brief() else []),
-        *([f"**IV Studio:** {lb}"] if (lb := await biz.leads_brief()) else []),
         f"**Box:**\n{await tools.get_health()}",
         f"**Services:** {'all up' if not down else 'down: ' + ', '.join(down)}",
         f"**Minecraft:** {await tools.mc_status()}",
@@ -510,7 +509,7 @@ async def on_ready():
         asyncio.create_task(site_watch_loop())
         asyncio.create_task(briefing_loop())
         biz.set_notifier(dm)
-        asyncio.create_task(biz.lead_watch_loop())
+        # IV Studio lead watching stopped (Dec 2026): Isaac moved to Entity Client
         asyncio.create_task(biz.cs2_loop())
         await start_webhook()
         audit("online")   # no DM: restarts are routine; the watchdog speaks up if something's wrong
