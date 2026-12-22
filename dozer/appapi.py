@@ -105,7 +105,7 @@ def _juice_auth(request: web.Request) -> bool:
 # tools that matter on the go (~1k tokens instead of ~5k).
 PHONE_TOOLS = {"get_health", "get_services", "restart_service", "pc_status", "pc_info", "pc_power", "pc_launch",
                "pc_media", "wake_pc", "mc_status", "mc_players", "weather", "remember", "recall", "set_reminder",
-               "list_reminders", "web_search"}
+               "list_reminders", "web_search", "add_deadline", "list_deadlines", "habit_done"}
 
 
 def phone_tools() -> list:

@@ -10,7 +10,7 @@ import psutil
 from aiohttp import ClientSession, ClientTimeout, web
 
 from . import config as C
-from . import biz, chat, convo, llm, reminders, rolepicker, scheduler, tools
+from . import biz, chat, convo, llm, planner, reminders, rolepicker, scheduler, tools
 from .audit import audit, log
 from .commands import route
 
@@ -175,10 +175,12 @@ async def briefing_text() -> str:
     now = datetime.now(TZ)
     states = await tools.service_states()
     down = [u for u, s in states.items() if s != "active"]
+    due = await planner.briefing_line()
     parts = [
         f"☀️ **Morning briefing — {now:%A %d %B}**",
         f"**Weather:** {await tools.weather()}",
         *([f"**Calendar & inbox:**\n{inbox_brief()}"] if inbox_brief() else []),
+        *([due] if due else []),
         f"**Box:**\n{await tools.get_health()}",
         f"**Services:** {'all up' if not down else 'down: ' + ', '.join(down)}",
         f"**Minecraft:** {await tools.mc_status()}",

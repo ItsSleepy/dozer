@@ -311,8 +311,9 @@ REGISTRY = {
 }
 
 
-from . import ops, pcagent, reminders, memory, web, discordmsg, biz  # noqa: E402  (after _run/UNIT_RE are defined)
+from . import ops, pcagent, reminders, memory, web, discordmsg, biz, planner  # noqa: E402  (after _run/UNIT_RE are defined)
 REGISTRY.update(biz.TOOLS)
+REGISTRY.update(planner.TOOLS)
 REGISTRY.update(ops.OPS)
 REGISTRY.update(pcagent.AGENT_TOOLS)
 REGISTRY.update({"send_message": discordmsg.send_message})
@@ -324,7 +325,7 @@ REGISTRY.update({"set_reminder": reminders.set_reminder, "list_reminders": remin
 CONFIRM_TOOLS |= ops.CONFIRM_OPS | {"forget_memory", "send_message"} | pcagent.CONFIRM_AGENT
 
 
-async def call(name: str, **args) -> str:
+async def call(name: str, /, **args) -> str:
     fn = REGISTRY.get(name)
     if not fn:
         return f"Unknown tool {name}."

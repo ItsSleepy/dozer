@@ -42,6 +42,7 @@ HELP = """**Dozer v1 — fixed commands** (anything else goes to the brain)
 `remember that …` · `what did I say about …` · `memories` · `forget <id>` · `forget <words>`
 
 **Reminders**
+`deadline <what> due <date>` · `deadlines` · `deadline done <what>` · `habits` · `habit <name>` · `water 2` · `slept 7.5` · `journal …` · `dump …` (isaac-dev.eu/2027)
 `remind me in 20m to …` · `remind me at 18:00 to …` · `remind me tomorrow at 9 to …`
 `remind me on friday at 17:30 to …` · `remind me every day at 22:00 to …` · `reminders` · `cancel reminder <id>` · `snooze <id> 10m`
 
@@ -110,6 +111,15 @@ _P = [
     (r"^(cat|read) (\S+)(?: (\d+))?$", lambda m: Route("read_file", {"path": m[2], "lines": int(m[3] or 40)})),
     (r"^briefing$", lambda m: Route("briefing")),
     (r"^idea (.+)$", lambda m: Route("add_idea", {"text": m[1]})),
+    (r"^(deadlines|my deadlines|what'?s due)\??$", lambda m: Route("list_deadlines")),
+    (r"^(?:deadline done|finished deadline) (.+)$", lambda m: Route("finish_deadline", {"name": m[1]})),
+    (r"^(?:add )?deadline:? (.+)$", lambda m: Route("add_deadline", {"text": m[1]})),
+    (r"^(habits|my habits)\??$", lambda m: Route("list_habits")),
+    (r"^(?:habit|tick) (.+)$", lambda m: Route("habit_done", {"name": m[1]})),
+    (r"^(?:water|drank)(?: (\d{1,2}))?(?: glass(?:es)?)?(?: of water)?$", lambda m: Route("log_water", {"glasses": int(m[1] or 1)})),
+    (r"^(?:i )?slept (\d{1,2}(?:\.\d+)?) ?(?:h|hrs?|hours?)?$", lambda m: Route("log_sleep", {"hours": float(m[1])})),
+    (r"^(?:journal|today was):? (.+)$", lambda m: Route("day_note", {"text": m[1]})),
+    (r"^(?:dump|brain ?dump):?\s+([\s\S]+)$", lambda m: Route("brain_dump", {"text": m[1]})),
     (r"^(leads|iv leads|clients)\??$", lambda m: Route("leads_summary")),
     (r"^(leads due|follow ?ups?|who do i follow up( with)?)\??$", lambda m: Route("leads_due")),
     (r"^lead (.+)$", lambda m: Route("lead_info", {"name": m[1]})),
