@@ -10,7 +10,7 @@ import psutil
 from aiohttp import ClientSession, ClientTimeout, web
 
 from . import config as C
-from . import biz, chat, convo, llm, planner, reminders, rolepicker, scheduler, tools
+from . import biz, brutethunder, chat, convo, llm, planner, reminders, rolepicker, scheduler, tools
 from .audit import audit, log
 from .commands import route
 
@@ -513,6 +513,7 @@ async def on_ready():
         biz.set_notifier(dm)
         # IV Studio lead watching stopped (Dec 2026): Isaac moved to Entity Client
         asyncio.create_task(biz.cs2_loop())
+        asyncio.create_task(brutethunder.loop(client))
         await start_webhook()
         audit("online")   # no DM: restarts are routine; the watchdog speaks up if something's wrong
 
@@ -525,6 +526,11 @@ async def on_interaction(i: discord.Interaction):
 @client.event
 async def on_member_join(member: discord.Member):
     await rolepicker.on_member_join(member)
+
+
+@client.event
+async def on_voice_state_update(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
+    await brutethunder.on_voice(member, before, after)
 
 
 @client.event
