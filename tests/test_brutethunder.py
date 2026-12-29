@@ -30,8 +30,8 @@ class T(unittest.TestCase):
         b.FILE.write_text(json.dumps({"guild": "1", "lobby": "5"}))
         cat = N(overwrites={})
         room = N(id=9, members=[], delete=AsyncMock())
-        guild = N(id=1, create_voice_channel=AsyncMock(return_value=room))
-        lobby = N(id=5, category=cat, members=[], delete=AsyncMock())
+        guild = N(id=1, bitrate_limit=128000.0, create_voice_channel=AsyncMock(return_value=room))
+        lobby = N(id=5, bitrate=128000, category=cat, members=[], delete=AsyncMock())
         class M(N): __hash__ = object.__hash__
         m = M(guild=guild, display_name="Sam", move_to=AsyncMock())
         go = lambda x, y: asyncio.run(b.on_voice(m, N(channel=x), N(channel=y)))

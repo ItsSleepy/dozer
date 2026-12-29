@@ -147,6 +147,7 @@ async def on_voice(member: discord.Member, before: discord.VoiceState, after: di
             if after.channel and str(after.channel.id) == conf["lobby"]:
                 room = await member.guild.create_voice_channel(
                     f"🔊・{member.display_name[:80]}'s room", category=after.channel.category, reason="Voice room",
+                    bitrate=int(min(after.channel.bitrate, member.guild.bitrate_limit)),   # the lobby's own; less again if the boosts end
                     # the person may rename it and set a limit from Discord's own channel settings
                     overwrites={**after.channel.category.overwrites, member: discord.PermissionOverwrite(manage_channels=True, move_members=True)})
                 _rooms(lambda r: [*r, room.id])
